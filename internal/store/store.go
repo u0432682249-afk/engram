@@ -3014,37 +3014,11 @@ func (s *Store) Search(query string, opts SearchOptions) ([]SearchResult, error)
 	// Sanitize query for FTS5 — wrap each term in quotes to avoid syntax errors
 	ftsQuery := sanitizeFTS(query)
 
-	sqlQ := `
-		SELECT o.id, ifnull(o.sync_id, '') as sync_id, o.session_id, o.type, o.title, o.content, o.tool_name, o.project,
-		       o.scope, o.topic_key, o.revision_count, o.duplicate_count, o.last_seen_at, o.created_at, o.updated_at, o.deleted_at,
-		       fts.rank
-		FROM observations_fts fts
-		JOIN observations o ON o.id = fts.rowid
-		WHERE observations_fts MATCH ? AND o.deleted_at IS NULL
-	`
-	args := []any{ftsQuery}
-
-	if opts.Type != "" {
-		sqlQ += " AND o.type = ?"
-		args = append(args, opts.Type)
-	}
-
-	if opts.Project != "" {
-		sqlQ += " AND LOWER(o.project) = ?"
-		args = append(args, opts.Project)
-	}
-
-	if opts.Scope != "" {
-		sqlQ += " AND o.scope = ?"
-		args = append(args, normalizeScope(opts.Scope))
-	}
-
-	sqlQ += " ORDER BY fts.rank LIMIT ?"
-	args = append(args, limit)
+	sqlQ, args := buildBM25SearchSQL(ftsQuery, opts.Type, opts.Project, opts.Scope, limit, false, 8.0)
 
 	rows, err := s.queryItHook(s.db, sqlQ, args...)
 	if err != nil {
-		return nil, fmt.Errorf("search: %w", err)
+		return nil, fmt.Errorf("ranked search: %w", err)
 	}
 	defer rows.Close()
 
@@ -3077,6 +3051,43 @@ func (s *Store) Search(query string, opts SearchOptions) ([]SearchResult, error)
 		results = results[:limit]
 	}
 	return results, nil
+}
+
+func buildBM25SearchSQL(query, typ, project, scope string, limit int, includeDeleted bool, titleBoost float64) (string, []any) {
+	fetchLimit := limit * 10
+	if fetchLimit == 0 {
+		fetchLimit = 100
+	}
+
+	sqlQ := fmt.Sprintf(`
+		SELECT o.id, ifnull(o.sync_id, '') as sync_id, o.session_id, o.type, o.title, o.content, o.tool_name, o.project,
+		       o.scope, o.topic_key, o.revision_count, o.duplicate_count, o.last_seen_at, o.created_at, o.updated_at, o.deleted_at,
+		       bm25(observations_fts, %f, 1.0, 0.5, 0.5, 0.25, 0.25) AS bm25_rank
+		FROM observations_fts fts
+		JOIN observations o ON o.id = fts.rowid
+		WHERE observations_fts MATCH ?
+	`, titleBoost)
+	args := []any{query}
+
+	if !includeDeleted {
+		sqlQ += " AND o.deleted_at IS NULL"
+	}
+	if typ != "" {
+		sqlQ += " AND o.type = ?"
+		args = append(args, typ)
+	}
+	if project != "" {
+		sqlQ += " AND LOWER(o.project) = ?"
+		args = append(args, project)
+	}
+	if scope != "" {
+		sqlQ += " AND o.scope = ?"
+		args = append(args, normalizeScope(scope))
+	}
+
+	sqlQ += " ORDER BY bm25_rank LIMIT ?"
+	args = append(args, fetchLimit)
+	return sqlQ, args
 }
 
 // ─── Stats ───────────────────────────────────────────────────────────────────
@@ -4588,11 +4599,11 @@ func (s *Store) PruneProject(project string) (*PruneResult, error) {
 
 // DeleteProjectResult summarises a cascade project deletion.
 type DeleteProjectResult struct {
-	Project              string `json:"project"`
-	ObservationsDeleted  int64  `json:"observations_deleted"`
-	PromptsDeleted       int64  `json:"prompts_deleted"`
-	SessionsDeleted      int64  `json:"sessions_deleted"`
-	HardDelete           bool   `json:"hard_delete"`
+	Project             string `json:"project"`
+	ObservationsDeleted int64  `json:"observations_deleted"`
+	PromptsDeleted      int64  `json:"prompts_deleted"`
+	SessionsDeleted     int64  `json:"sessions_deleted"`
+	HardDelete          bool   `json:"hard_delete"`
 }
 
 // DeleteProject removes all data associated with a project in a single
