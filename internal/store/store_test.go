@@ -173,6 +173,52 @@ func TestScopeFiltersSearchAndContext(t *testing.T) {
 	}
 }
 
+func TestSearchUsesBM25RankedResults(t *testing.T) {
+	s := newTestStore(t)
+
+	if err := s.CreateSession("s-bm25", "engram", "/tmp/engram"); err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+
+	firstID, err := s.AddObservation(AddObservationParams{
+		SessionID: "s-bm25",
+		Type:      "bugfix",
+		Title:     "FTS timeout guard",
+		Content:   "Add timeout handling for ranked search paths",
+		Project:   "engram",
+		Scope:     "project",
+	})
+	if err != nil {
+		t.Fatalf("add first observation: %v", err)
+	}
+
+	_, err = s.AddObservation(AddObservationParams{
+		SessionID: "s-bm25",
+		Type:      "decision",
+		Title:     "Search ranking notes",
+		Content:   "BM25 ranking should keep timeout related matches visible",
+		Project:   "engram",
+		Scope:     "project",
+	})
+	if err != nil {
+		t.Fatalf("add second observation: %v", err)
+	}
+
+	results, err := s.Search("timeout", SearchOptions{Project: "Engram", Limit: 1})
+	if err != nil {
+		t.Fatalf("search with bm25 ranking: %v", err)
+	}
+	if len(results) != 1 {
+		t.Fatalf("expected one ranked result, got %d", len(results))
+	}
+	if results[0].ID != firstID {
+		t.Fatalf("expected title-weighted result first, got %+v", results[0])
+	}
+	if results[0].Rank == 0 {
+		t.Fatalf("expected bm25 rank to be populated")
+	}
+}
+
 func TestUpdateAndSoftDeleteExcludedFromSearchAndTimeline(t *testing.T) {
 	s := newTestStore(t)
 
